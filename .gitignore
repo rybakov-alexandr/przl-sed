@@ -1,0 +1,6 @@
+*.o
+sed_simplified
+*.swp
+*.swo
+*~
+.DS_Store
