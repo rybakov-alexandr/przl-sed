@@ -40,12 +40,21 @@ int main(int argc, char *argv[])
         printf("Шаблон: %s\n", pattern);
         printf("Замена: %s\n", replacement);
     }
-    else if (len >= 4 && command[0] == '/' &&
-             command[len - 1] == 'd' && command[len - 2] == '/')
+    
+	else if (len >= 4 && command[0] == '/' && command[len - 1] == 'd' && command[len - 2] == '/')
+{
+    char *pattern = command + 1;
+    command[len - 2] = '\0';
+
+    if (strchr(pattern, '/') != NULL)
     {
-        printf("Команда удаления\n");
+        fprintf(stderr, "Лишний разделитель\n");
+        return 1;
     }
-    else
+
+    printf("Шаблон удаления: %s\n", pattern);
+}
+	else
     {
         fprintf(stderr, "Неизвестная команда\n");
         return 1;
