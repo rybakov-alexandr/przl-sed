@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <regex.h>
+#include <unistd.h>
+#include <sys/stat.h>
 
 void print_regex_error(int status, const regex_t *regex)
 {
@@ -133,7 +135,7 @@ int main(int argc, char *argv[])
 
 	if (file == NULL)
 	{
-		fprintf(stderr, "Не удалось открыть файл\n");
+		perror("Не удалось открыть файл");
 		return 1;
 	}
 
@@ -148,18 +150,72 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
+	struct stat info;
+
+	if (lstat(argv[1], &info) != 0 || !S_ISREG(info.st_mode))
+	{
+		fprintf(stderr, "Требуется обычный файл\n");
+		regfree(&regex);
+		fclose(file);
+		return 1;
+	}
+
+	char *temp = malloc(strlen(argv[1]) + sizeof(".XXXXXX"));
+
+	if (temp == NULL)
+	{
+		perror("Ошибка выделения памяти");
+		regfree(&regex);
+		fclose(file);
+		return 1;
+	}
+
+	strcpy(temp, argv[1]);
+	strcat(temp, ".XXXXXX");
+
+	int fd = mkstemp(temp);
+
+	if (fd == -1)
+	{
+		perror("Ошибка создания временного файла");
+		free(temp);
+		regfree(&regex);
+		fclose(file);
+		return 1;
+	}
+
+	FILE *out = fdopen(fd, "w");
+
+	if (out == NULL)
+	{
+		perror("Ошибка открытия временного файла");
+		close(fd);
+		remove(temp);
+		free(temp);
+		regfree(&regex);
+		fclose(file);
+		return 1;
+	}
+
 	char *line = NULL;
 	size_t capacity = 0;
 	int exit_code = 0;
+	ssize_t length;
 
-	while (getline(&line, &capacity, file) != -1)
+	while ((length = getline(&line, &capacity, file)) != -1)
 	{
-		size_t line_len = strlen(line);
+		if (memchr(line, '\0', (size_t)length) != NULL)
+		{
+			fprintf(stderr, "Обнаружен нулевой байт\n");
+			exit_code = 1;
+			break;
+		}
+
 		int has_newline = 0;
 
-		if (line_len > 0 && line[line_len - 1] == '\n')
+		if (length > 0 && line[length - 1] == '\n')
 		{
-			line[line_len - 1] = '\0';
+			line[length - 1] = '\0';
 			has_newline = 1;
 		}
 
@@ -179,19 +235,22 @@ int main(int argc, char *argv[])
 				break;
 			}
 
-			if (fputs(line, stdout) == EOF)
+			if (fputs(line, out) == EOF)
 			{
 				exit_code = 1;
 				break;
 			}
 		}
-		else if (replace_all(stdout, &regex, line, replacement) != 0)
+		else
 		{
-			exit_code = 1;
-			break;
+			if (replace_all(out, &regex, line, replacement) != 0)
+			{
+				exit_code = 1;
+				break;
+			}
 		}
 
-		if (has_newline && putchar('\n') == EOF)
+		if (has_newline && fputc('\n', out) == EOF)
 		{
 			exit_code = 1;
 			break;
@@ -204,20 +263,45 @@ int main(int argc, char *argv[])
 		exit_code = 1;
 	}
 
-	if (fflush(stdout) == EOF || ferror(stdout))
-	{
-		fprintf(stderr, "Ошибка вывода\n");
-		exit_code = 1;
-	}
-
-	regfree(&regex);
 	free(line);
+	regfree(&regex);
 
 	if (fclose(file) != 0)
 	{
-		fprintf(stderr, "Ошибка закрытия файла\n");
+		perror("Ошибка закрытия исходного файла");
 		exit_code = 1;
 	}
+
+	if (fflush(out) != 0 || ferror(out))
+	{
+		fprintf(stderr, "Ошибка записи во временный файл\n");
+		exit_code = 1;
+	}
+
+	if (exit_code == 0 && fchmod(fd, info.st_mode & 0777) != 0)
+	{
+		perror("Ошибка сохранения прав доступа");
+		exit_code = 1;
+	}
+
+	if (fclose(out) != 0)
+	{
+		perror("Ошибка закрытия временного файла");
+		exit_code = 1;
+	}
+
+	if (exit_code == 0 && rename(temp, argv[1]) != 0)
+	{
+		perror("Ошибка замены исходного файла");
+		exit_code = 1;
+	}
+
+	if (exit_code != 0)
+	{
+		remove(temp);
+	}
+
+	free(temp);
 
 	return exit_code;
 }
