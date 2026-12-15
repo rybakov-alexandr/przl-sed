@@ -3,6 +3,77 @@
 #include <string.h>
 #include <regex.h>
 
+void print_regex_error(int status, const regex_t *regex)
+{
+	char error[256];
+
+	regerror(status, regex, error, sizeof(error));
+
+	fprintf(stderr, "Ошибка регулярного выражения: %s\n", error);
+}
+
+int replace_all(FILE *out, const regex_t *regex,
+		const char *line, const char *replacement)
+{
+	const char *cursor = line;
+	int previous_nonempty = 0;
+
+	while (1)
+	{
+		regmatch_t match;
+
+		int flags = (cursor == line) ? 0 : REG_NOTBOL;
+
+		int result = regexec(regex, cursor, 1, &match, flags);
+
+		if (result == REG_NOMATCH)
+		{
+			return fputs(cursor, out) == EOF;
+		}
+
+		if (result != 0)
+		{
+			print_regex_error(result, regex);
+			return 1;
+		}
+
+		size_t prefix = (size_t)match.rm_so;
+
+		if (fwrite(cursor, 1, prefix, out) != prefix)
+		{
+			return 1;
+		}
+
+		int empty = (match.rm_so == match.rm_eo);
+
+		if (!(empty && previous_nonempty && prefix == 0))
+		{
+			if (fputs(replacement, out) == EOF)
+			{
+				return 1;
+			}
+		}
+
+		cursor += match.rm_eo;
+		previous_nonempty = !empty;
+
+		if (empty)
+		{
+			if (*cursor == '\0')
+			{
+				return 0;
+			}
+
+			if (fputc((unsigned char)*cursor, out) == EOF)
+			{
+				return 1;
+			}
+
+			cursor++;
+		}
+	}
+}
+
 int main(int argc, char *argv[])
 {
 	if (argc != 3)
@@ -72,18 +143,14 @@ int main(int argc, char *argv[])
 
 	if (status != 0)
 	{
-		char error[256];
-
-		regerror(status, &regex, error, sizeof(error));
-
-		fprintf(stderr, "Ошибка регулярного выражения: %s\n", error);
-
+		print_regex_error(status, &regex);
 		fclose(file);
 		return 1;
 	}
 
 	char *line = NULL;
 	size_t capacity = 0;
+	int exit_code = 0;
 
 	while (getline(&line, &capacity, file) != -1)
 	{
@@ -107,38 +174,50 @@ int main(int argc, char *argv[])
 
 			if (result != REG_NOMATCH)
 			{
-				char error[256];
+				print_regex_error(result, &regex);
+				exit_code = 1;
+				break;
+			}
 
-				regerror(result, &regex, error, sizeof(error));
-
-				fprintf(stderr, "Ошибка поиска: %s\n", error);
-
-				regfree(&regex);
-				free(line);
-				fclose(file);
-				return 1;
+			if (fputs(line, stdout) == EOF)
+			{
+				exit_code = 1;
+				break;
 			}
 		}
-
-		printf("%s", line);
-
-		if (has_newline == 1)
+		else if (replace_all(stdout, &regex, line, replacement) != 0)
 		{
-			printf("\n");
+			exit_code = 1;
+			break;
+		}
+
+		if (has_newline && putchar('\n') == EOF)
+		{
+			exit_code = 1;
+			break;
 		}
 	}
 
-	int exit_code = 0;
-
-	if (ferror(file) || !feof(file))
+	if (exit_code == 0 && (ferror(file) || !feof(file)))
 	{
 		fprintf(stderr, "Ошибка чтения файла\n");
 		exit_code = 1;
 	}
 
+	if (fflush(stdout) == EOF || ferror(stdout))
+	{
+		fprintf(stderr, "Ошибка вывода\n");
+		exit_code = 1;
+	}
+
 	regfree(&regex);
 	free(line);
-	fclose(file);
+
+	if (fclose(file) != 0)
+	{
+		fprintf(stderr, "Ошибка закрытия файла\n");
+		exit_code = 1;
+	}
 
 	return exit_code;
 }
