@@ -39,9 +39,6 @@ int main(int argc, char *argv[])
 			fprintf(stderr, "Лишний разделитель\n");
 			return 1;
 		}
-
-		printf("Шаблон: %s\n", pattern);
-		printf("Замена: %s\n", replacement);
 	}
 	else if (len >= 4 && command[0] == '/' &&
 			command[len - 1] == 'd' && command[len - 2] == '/')
@@ -54,8 +51,6 @@ int main(int argc, char *argv[])
 			fprintf(stderr, "Лишний разделитель\n");
 			return 1;
 		}
-
-		printf("Шаблон удаления: %s\n", pattern);
 	}
 	else
 	{
@@ -86,25 +81,64 @@ int main(int argc, char *argv[])
 		fclose(file);
 		return 1;
 	}
+
 	char *line = NULL;
 	size_t capacity = 0;
 
 	while (getline(&line, &capacity, file) != -1)
 	{
+		size_t line_len = strlen(line);
+		int has_newline = 0;
+
+		if (line_len > 0 && line[line_len - 1] == '\n')
+		{
+			line[line_len - 1] = '\0';
+			has_newline = 1;
+		}
+
+		if (replacement == NULL)
+		{
+			int result = regexec(&regex, line, 0, NULL, 0);
+
+			if (result == 0)
+			{
+				continue;
+			}
+
+			if (result != REG_NOMATCH)
+			{
+				char error[256];
+
+				regerror(result, &regex, error, sizeof(error));
+
+				fprintf(stderr, "Ошибка поиска: %s\n", error);
+
+				regfree(&regex);
+				free(line);
+				fclose(file);
+				return 1;
+			}
+		}
+
 		printf("%s", line);
+
+		if (has_newline == 1)
+		{
+			printf("\n");
+		}
 	}
 
-	if (ferror(file))
+	int exit_code = 0;
+
+	if (ferror(file) || !feof(file))
 	{
 		fprintf(stderr, "Ошибка чтения файла\n");
-		regfree(&regex);
-		free(line);
-		fclose(file);
-		return 1;
+		exit_code = 1;
 	}
+
 	regfree(&regex);
 	free(line);
 	fclose(file);
 
-	return 0;
+	return exit_code;
 }
